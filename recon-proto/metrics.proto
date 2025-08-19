@@ -1,0 +1,62 @@
+syntax = "proto3";
+
+package metrics;
+
+option go_package = "recon/metrics";
+
+// 양방향 스트리밍 서비스
+service MetricsService {
+  rpc Monitor(stream AgentToServer) returns (stream ServerToAgent);
+}
+
+// 에이전트 -> 서버로 보내는 메시지
+message AgentToServer {
+  oneof event {
+    RegisterRequest register_request = 1;
+    Metric metric = 2; // 범용 메트릭
+    MetricSeries metric_series = 3; // 레이블된 메트릭 시리즈
+  }
+}
+
+// 서버 -> 에이전트로 보내는 메시지
+message ServerToAgent {
+  oneof event {
+    MetricRequestCommand metric_request = 1;
+    RegisterResponse register_response = 2;
+  }
+}
+
+// 에이전트 등록 요청
+message RegisterRequest {
+  string ip_address = 1;
+  string hostname = 2;
+}
+
+message RegisterResponse {
+  string agent_id = 1;
+}
+
+// 데이터 요청 명령
+message MetricRequestCommand {}
+
+// 범용적인 메트릭 데이터 구조
+message Metric {
+  string name = 1;      // 예: "cpu_usage_percent"
+  double value = 2;     // 메트릭 값
+  int64 timestamp = 3;
+  string agent_id = 4;
+}
+
+// 레이블된 값 구조
+message LabeledValue {
+  string label = 1; // 예: "cpu0", "sda"
+  double value = 2;
+}
+
+// 레이블된 메트릭 시리즈 구조
+message MetricSeries {
+  string name = 1; // 예: "cpu_usage_percent_per_core", "disk_read_bytes_total"
+  repeated LabeledValue values = 2;
+  int64 timestamp = 3;
+  string agent_id = 4;
+}
