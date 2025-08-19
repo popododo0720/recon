@@ -109,7 +109,18 @@ func main() {
 }
 
 func (app *App) run(sigChan <-chan os.Signal) error {
-	stream, err := app.client.Monitor(context.Background())
+	// 컨텍스트로 취소 가능하게 만들기
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// 시그널 받으면 컨텍스트 취소
+	go func() {
+		<-sigChan
+		log.Println("Received signal, canceling context...")
+		cancel()
+	}()
+
+	stream, err := app.client.Monitor(ctx)
 	if err != nil {
 		return fmt.Errorf("could not open stream: %w", err)
 	}
@@ -143,16 +154,22 @@ func (app *App) run(sigChan <-chan os.Signal) error {
 	// 5. 서버로부터 오는 요청을 받아 처리
 	for {
 		select {
-		case <-sigChan:
-			log.Println("Received signal in run loop. Shutting down...")
+		case <-ctx.Done():
+			log.Println("Context canceled, shutting down...")
 			return nil
 		default:
+			// 짧은 타임아웃으로 Recv 호출
 			msg, err := stream.Recv()
 			if err == io.EOF || status.Code(err) == codes.Canceled {
 				log.Println("Server closed connection, agent shutting down.")
 				return nil // 정상 종료
 			}
 			if err != nil {
+				// 컨텍스트가 취소된 경우 정상 종료
+				if ctx.Err() != nil {
+					log.Println("Context canceled during receive, shutting down...")
+					return nil
+				}
 				return fmt.Errorf("error receiving from server: %w", err)
 			}
 
@@ -160,8 +177,14 @@ func (app *App) run(sigChan <-chan os.Signal) error {
 				// 등록된 모든 수집기로부터 데이터를 수집하여 배치로 전송
 				var allMetrics []*pb.Metric
 				var allMetricSeries []*pb.MetricSeries
-				
+
 				for _, c := range app.collectors {
+					// 컨텍스트 취소 확인
+					if ctx.Err() != nil {
+						log.Println("Context canceled during metric collection, shutting down...")
+						return nil
+					}
+
 					metrics, metricSeries, err := c.Scrape()
 					if err != nil {
 						log.Printf("Failed to scrape metrics: %v", err)
@@ -173,13 +196,19 @@ func (app *App) run(sigChan <-chan os.Signal) error {
 						metric.AgentId = app.agentID
 						allMetrics = append(allMetrics, metric)
 					}
-					
+
 					for _, series := range metricSeries {
 						series.AgentId = app.agentID
 						allMetricSeries = append(allMetricSeries, series)
 					}
 				}
-				
+
+				// 컨텍스트 취소 확인
+				if ctx.Err() != nil {
+					log.Println("Context canceled before sending metrics, shutting down...")
+					return nil
+				}
+
 				// 모든 메트릭을 배치로 전송
 				for _, metric := range allMetrics {
 					metricReq := &pb.AgentToServer{
@@ -189,7 +218,7 @@ func (app *App) run(sigChan <-chan os.Signal) error {
 						log.Printf("Failed to send metric: %v", err)
 					}
 				}
-				
+
 				for _, series := range allMetricSeries {
 					seriesReq := &pb.AgentToServer{
 						Event: &pb.AgentToServer_MetricSeries{MetricSeries: series},
@@ -198,7 +227,7 @@ func (app *App) run(sigChan <-chan os.Signal) error {
 						log.Printf("Failed to send metric series: %v", err)
 					}
 				}
-				
+
 				if len(allMetrics) > 0 || len(allMetricSeries) > 0 {
 					log.Printf("Sent batch: %d metrics, %d series", len(allMetrics), len(allMetricSeries))
 				}
